@@ -1,0 +1,57 @@
+name: Self Build (unsigned IPA)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Select Xcode
+        run: |
+          if ls -d /Applications/Xcode*27*.app >/dev/null 2>&1; then
+            XCODE=$(ls -d /Applications/Xcode*27*.app | head -1)
+          else
+            XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          fi
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Install xcbeautify
+        run: brew install xcbeautify
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build unsigned IPA
+        run: make build_ios_ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swipt-unsigned-ipa
+          path: build/Swipt.ipa
+          if-no-files-found: error
