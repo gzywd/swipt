@@ -5,10 +5,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/swipt-automation/swipt/internal/cloudflare"
 	"github.com/swipt-automation/swipt/internal/tailscale"
+	"golang.org/x/crypto/ssh"
 )
 
 const tailnetPort = 80
@@ -47,6 +49,37 @@ func homeIPv4() net.IP {
 		}
 	}
 	return nil
+}
+
+// homeRouterAddress and homeRouterFingerprint identify the router that serves
+// the home network. Another network may reuse 192.168.31.0/24, but it does not
+// have this host key, so the local API stays off there as well.
+const (
+	homeRouterAddress     = "192.168.31.1:22222"
+	homeRouterFingerprint = "SHA256:OmbW61ch2gJBrSVyCbT+reQTYHGoU2AJH6U9Rd6/gQE"
+	homeRouterTimeout     = 3 * time.Second
+)
+
+var errHomeHostKeyRead = E.New("home router host key read")
+
+func isHomeRouter() bool {
+	conn, err := net.DialTimeout("tcp", homeRouterAddress, homeRouterTimeout)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(homeRouterTimeout))
+	var fingerprint string
+	config := &ssh.ClientConfig{
+		User: "swipt",
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint = ssh.FingerprintSHA256(key)
+			return errHomeHostKeyRead
+		},
+		Timeout: homeRouterTimeout,
+	}
+	_, _, _, _ = ssh.NewClientConn(conn, homeRouterAddress, config)
+	return fingerprint == homeRouterFingerprint
 }
 
 const (
@@ -186,6 +219,8 @@ func (s *Server) Publish(publication *Publication) error {
 			host := homeIPv4()
 			if host == nil {
 				s.options.Logger.Info("api: not on the home network, the local API stays off")
+			} else if !isHomeRouter() {
+				s.options.Logger.Info("api: the home router did not answer, the local API stays off")
 			} else {
 				listener, err := net.Listen("tcp", net.JoinHostPort(host.String(), strconv.Itoa(publication.Port)))
 				if err != nil {
