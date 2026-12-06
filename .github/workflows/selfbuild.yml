@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -14,15 +14,8 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
-      - name: Select Xcode
-        run: |
-          if ls -d /Applications/Xcode*27*.app >/dev/null 2>&1; then
-            XCODE=$(ls -d /Applications/Xcode*27*.app | head -1)
-          else
-            XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          fi
-          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
-          xcodebuild -version
+      - name: Show Xcode
+        run: xcodebuild -version
 
       - name: Install xcbeautify
         run: brew install xcbeautify
