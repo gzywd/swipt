@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net"
 	"strconv"
 	"strings"
@@ -10,33 +9,18 @@ import (
 
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/swipt-automation/swipt/internal/cloudflare"
-	"github.com/swipt-automation/swipt/internal/netwatch"
 	"github.com/swipt-automation/swipt/internal/tailscale"
 	"golang.org/x/crypto/ssh"
 )
 
 const tailnetPort = 80
 
-// The local API is published on the trusted home network only, and stays off by
-// default. Two conditions have to hold: the device holds an IPv4 address inside
-// homeNetworkCIDR, and the router serving that network answers with
-// homeRouterFingerprint. The listener is closed again as soon as either one stops
-// holding, so leaving the network does not leave anything listening behind.
-//
-// The Wi-Fi SSID is deliberately not the identifier. Reading it needs the
-// com.apple.developer.networking.wifi-info entitlement, and an SSID can be cloned
-// by another access point, while the router host key cannot.
-const (
-	homeNetworkCIDR       = "192.168.31.0/24"
-	homeRouterAddress     = "192.168.31.1:22222"
-	homeRouterFingerprint = "SHA256:OmbW61ch2gJBrSVyCbT+reQTYHGoU2AJH6U9Rd6/gQE"
-	homeRouterTimeout     = 3 * time.Second
-	homeSettleDelay       = 2 * time.Second
-	homeRecheckInterval   = 5 * time.Minute
-)
+// homeNetworkCIDR is the only network the local API may listen on.
+const homeNetworkCIDR = "192.168.31.0/24"
 
 // homeIPv4 answers the device's address on the home network, or nil when the
-// device is anywhere else.
+// device is anywhere else. The local API binds to this address only, so the
+// port stops accepting connections as soon as the device leaves the network.
 func homeIPv4() net.IP {
 	_, network, err := net.ParseCIDR(homeNetworkCIDR)
 	if err != nil {
@@ -67,11 +51,17 @@ func homeIPv4() net.IP {
 	return nil
 }
 
+// homeRouterAddress and homeRouterFingerprint identify the router that serves
+// the home network. Another network may reuse 192.168.31.0/24, but it does not
+// have this host key, so the local API stays off there as well.
+const (
+	homeRouterAddress     = "192.168.31.1:22222"
+	homeRouterFingerprint = "SHA256:OmbW61ch2gJBrSVyCbT+reQTYHGoU2AJH6U9Rd6/gQE"
+	homeRouterTimeout     = 3 * time.Second
+)
+
 var errHomeHostKeyRead = E.New("home router host key read")
 
-// isHomeRouter identifies the router that serves the home network. Another
-// network may reuse 192.168.31.0/24, but it does not have this host key, so the
-// local API stays off there as well.
 func isHomeRouter() bool {
 	conn, err := net.DialTimeout("tcp", homeRouterAddress, homeRouterTimeout)
 	if err != nil {
@@ -131,10 +121,7 @@ type published struct {
 	access            sync.Mutex
 	local             net.Listener
 	localPort         int
-	localHost         string
-	localPublication  *Publication
 	localCredential   *Credential
-	homeCancel        context.CancelFunc
 	cloudflare        *cloudflare.Tunnel
 	tunnel            net.Listener
 	tunnelPath        string
@@ -154,171 +141,19 @@ func (s *Server) servePublished(listener net.Listener, prefix string, credential
 	}
 }
 
-// applyLocalLocked opens, keeps or closes the local listener according to the
-// publication and the trusted home network. The caller holds published.access.
-func (s *Server) applyLocalLocked() error {
-	state := &s.published
-	publication := state.localPublication
-	if publication == nil || !publication.LocalNetwork {
-		s.closeLocalLocked()
-		return nil
-	}
-	host := homeIPv4()
-	if host == nil {
-		if state.local != nil {
-			s.options.Logger.Info("api: left the home network, the local API is closed")
-		}
-		s.closeLocalLocked()
-		return nil
-	}
-	if !isHomeRouter() {
-		if state.local != nil {
-			s.options.Logger.Info("api: the home router did not answer, the local API is closed")
-		}
-		s.closeLocalLocked()
-		return nil
-	}
-	address := net.JoinHostPort(host.String(), strconv.Itoa(publication.Port))
-	authenticates := publication.LocalNetworkToken != ""
-	if state.local != nil {
-		if state.localHost == address && (state.localCredential != nil) == authenticates {
-			if state.localCredential != nil {
-				state.localCredential.SetToken(publication.LocalNetworkToken)
-			}
-			return nil
-		}
-		s.closeLocalLocked()
-	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return E.Cause(err, "api: listen on port ", publication.Port)
-	}
-	state.local, state.localPort, state.localHost = listener, publication.Port, address
-	if authenticates {
-		state.localCredential = s.NewCredential(publication.LocalNetworkToken)
-	}
-	s.options.Logger.Info("api: the local API is open on ", address)
-	go s.servePublished(listener, "", state.localCredential, NetworkLocal)
-	return nil
-}
-
-func (s *Server) closeLocalLocked() {
-	state := &s.published
-	closeListener(state.local)
-	state.local, state.localPort, state.localHost, state.localCredential = nil, 0, "", nil
-}
-
-// startHomeWatchLocked runs the network watcher for as long as the local API is
-// published, and stops it otherwise. The caller holds published.access.
-func (s *Server) startHomeWatchLocked() {
-	state := &s.published
-	wanted := state.localPublication != nil && state.localPublication.LocalNetwork && !s.closed
-	if !wanted {
-		if state.homeCancel != nil {
-			state.homeCancel()
-			state.homeCancel = nil
-		}
-		return
-	}
-	if state.homeCancel != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	state.homeCancel = cancel
-	go s.watchHome(ctx)
-}
-
-// watchHome re-evaluates the trusted home network whenever the routing table
-// changes, and once every homeRecheckInterval in case an event is missed. The
-// listener is closed when the device is anywhere else.
-func (s *Server) watchHome(ctx context.Context) {
-	changes, err := netwatch.Watch(ctx)
-	if err != nil {
-		s.options.Logger.Error(E.Cause(err, "api: watch the network"))
-		changes = nil
-	}
-	ticker := time.NewTicker(homeRecheckInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case _, ok := <-changes:
-			if !ok {
-				return
-			}
-			if !settleHomeWatch(ctx, changes) {
-				return
-			}
-			if !s.recheckHome() {
-				return
-			}
-		case <-ticker.C:
-			if !s.recheckHome() {
-				return
-			}
-		}
-	}
-}
-
-// settleHomeWatch waits for the routing table to stop changing, so the address
-// and the router are checked once the new network is usable.
-func settleHomeWatch(ctx context.Context, changes <-chan struct{}) bool {
-	timer := time.NewTimer(homeSettleDelay)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case _, ok := <-changes:
-			if !ok {
-				return false
-			}
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(homeSettleDelay)
-		case <-timer.C:
-			return true
-		}
-	}
-}
-
-func (s *Server) recheckHome() bool {
-	state := &s.published
-	state.access.Lock()
-	defer state.access.Unlock()
-	if s.closed || state.localPublication == nil || !state.localPublication.LocalNetwork {
-		return false
-	}
-	if err := s.applyLocalLocked(); err != nil {
-		s.options.Logger.Error(err)
-		if s.options.OnPublishFailed != nil {
-			s.options.OnPublishFailed(NetworkLocal, err)
-		}
-	}
-	return true
-}
-
 func (s *Server) Publish(publication *Publication) error {
 	state := &s.published
 	state.access.Lock()
 	defer state.access.Unlock()
 	if publication.Empty() {
-		state.localPublication = nil
-		s.startHomeWatchLocked()
-		s.closeLocalLocked()
+		closeListener(state.local)
 		closeListener(state.tunnel)
 		closeListener(state.tailnet)
+		state.local, state.localPort, state.localCredential = nil, 0, nil
 		state.cloudflare, state.tunnel, state.tunnelPath = nil, nil, ""
 		state.tailnetNode, state.tailnet, state.tailnetCredential = nil, nil, nil
 		return nil
 	}
-	state.localPublication = publication
-	s.startHomeWatchLocked()
 
 	var cloudflareErr error
 	tunnelPath := strings.TrimSuffix(publication.CloudflarePath, "/")
@@ -373,7 +208,35 @@ func (s *Server) Publish(publication *Publication) error {
 		}
 	}
 
-	localErr := s.applyLocalLocked()
+	var localErr error
+	authenticates := publication.LocalNetworkToken != ""
+	if !publication.LocalNetwork || state.localPort != publication.Port || (state.localCredential != nil) != authenticates {
+		closeListener(state.local)
+		state.local, state.localPort, state.localCredential = nil, 0, nil
+	}
+	if publication.LocalNetwork {
+		if state.local == nil {
+			host := homeIPv4()
+			if host == nil {
+				s.options.Logger.Info("api: not on the home network, the local API stays off")
+			} else if !isHomeRouter() {
+				s.options.Logger.Info("api: the home router did not answer, the local API stays off")
+			} else {
+				listener, err := net.Listen("tcp", net.JoinHostPort(host.String(), strconv.Itoa(publication.Port)))
+				if err != nil {
+					localErr = E.Cause(err, "api: listen on port ", publication.Port)
+				} else {
+					state.local, state.localPort = listener, publication.Port
+					if authenticates {
+						state.localCredential = s.NewCredential(publication.LocalNetworkToken)
+					}
+					go s.servePublished(listener, "", state.localCredential, NetworkLocal)
+				}
+			}
+		} else if state.localCredential != nil {
+			state.localCredential.SetToken(publication.LocalNetworkToken)
+		}
+	}
 
 	if cloudflareErr == nil && tailscaleErr == nil && localErr == nil {
 		return nil
