@@ -13,6 +13,42 @@ import (
 
 const tailnetPort = 80
 
+// homeNetworkCIDR is the only network the local API may listen on.
+const homeNetworkCIDR = "192.168.31.0/24"
+
+// homeIPv4 answers the device's address on the home network, or nil when the
+// device is anywhere else. The local API binds to this address only, so the
+// port stops accepting connections as soon as the device leaves the network.
+func homeIPv4() net.IP {
+	_, network, err := net.ParseCIDR(homeNetworkCIDR)
+	if err != nil {
+		return nil
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil && network.Contains(ip4) {
+				return ip4
+			}
+		}
+	}
+	return nil
+}
+
 const (
 	NetworkLocal      = "the local network"
 	NetworkCloudflare = "Cloudflare"
@@ -147,15 +183,20 @@ func (s *Server) Publish(publication *Publication) error {
 	}
 	if publication.LocalNetwork {
 		if state.local == nil {
-			listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(publication.Port)))
-			if err != nil {
-				localErr = E.Cause(err, "api: listen on port ", publication.Port)
+			host := homeIPv4()
+			if host == nil {
+				s.options.Logger.Info("api: not on the home network, the local API stays off")
 			} else {
-				state.local, state.localPort = listener, publication.Port
-				if authenticates {
-					state.localCredential = s.NewCredential(publication.LocalNetworkToken)
+				listener, err := net.Listen("tcp", net.JoinHostPort(host.String(), strconv.Itoa(publication.Port)))
+				if err != nil {
+					localErr = E.Cause(err, "api: listen on port ", publication.Port)
+				} else {
+					state.local, state.localPort = listener, publication.Port
+					if authenticates {
+						state.localCredential = s.NewCredential(publication.LocalNetworkToken)
+					}
+					go s.servePublished(listener, "", state.localCredential, NetworkLocal)
 				}
-				go s.servePublished(listener, "", state.localCredential, NetworkLocal)
 			}
 		} else if state.localCredential != nil {
 			state.localCredential.SetToken(publication.LocalNetworkToken)
