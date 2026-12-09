@@ -31,7 +31,6 @@ import (
 
 const (
 	MCPPath = "/mcp"
-	RunPath = "/run"
 
 	chunkSize         = 256 << 10
 	keepaliveInterval = 30 * time.Second

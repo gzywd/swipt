@@ -15,6 +15,10 @@ import (
 
 const tailnetPort = 80
 
+// loopbackHost is the only address the on-device API binds to, so no other
+// machine can reach it.
+const loopbackHost = "127.0.0.1"
+
 // homeNetworkCIDR is the only network the local API may listen on.
 const homeNetworkCIDR = "192.168.31.0/24"
 
@@ -121,17 +125,20 @@ func (p *Publication) Empty() bool {
 }
 
 type published struct {
-	access            sync.Mutex
-	local             net.Listener
-	localPort         int
-	localCredential   *Credential
-	cloudflare        *cloudflare.Tunnel
-	tunnel            net.Listener
-	tunnelPath        string
-	tunnelCredential  *Credential
-	tailnetNode       *tailscale.Node
-	tailnet           net.Listener
-	tailnetCredential *Credential
+	access             sync.Mutex
+	local              net.Listener
+	localPort          int
+	localCredential    *Credential
+	loopback           net.Listener
+	loopbackPort       int
+	loopbackCredential *Credential
+	cloudflare         *cloudflare.Tunnel
+	tunnel             net.Listener
+	tunnelPath         string
+	tunnelCredential   *Credential
+	tailnetNode        *tailscale.Node
+	tailnet            net.Listener
+	tailnetCredential  *Credential
 }
 
 func (s *Server) servePublished(listener net.Listener, prefix string, credential *Credential, name string) {
@@ -153,6 +160,7 @@ func (s *Server) Publish(publication *Publication) error {
 		closeListener(state.tunnel)
 		closeListener(state.tailnet)
 		state.local, state.localPort, state.localCredential = nil, 0, nil
+		state.loopback, state.loopbackPort, state.loopbackCredential = nil, 0, nil
 		state.cloudflare, state.tunnel, state.tunnelPath = nil, nil, ""
 		state.tailnetNode, state.tailnet, state.tailnetCredential = nil, nil, nil
 		return nil
@@ -241,7 +249,33 @@ func (s *Server) Publish(publication *Publication) error {
 		}
 	}
 
-	if cloudflareErr == nil && tailscaleErr == nil && localErr == nil {
+	// The loopback publication is reachable from this device only, so it does
+	// not depend on the trusted home network. The token still applies.
+	var loopbackErr error
+	if !publication.Loopback {
+		closeListener(state.loopback)
+		state.loopback, state.loopbackPort, state.loopbackCredential = nil, 0, nil
+	} else if state.loopback != nil && state.loopbackPort == publication.Port && (state.loopbackCredential != nil) == authenticates {
+		if state.loopbackCredential != nil {
+			state.loopbackCredential.SetToken(publication.LocalNetworkToken)
+		}
+	} else {
+		closeListener(state.loopback)
+		state.loopback, state.loopbackPort, state.loopbackCredential = nil, 0, nil
+		listener, err := net.Listen("tcp", net.JoinHostPort(loopbackHost, strconv.Itoa(publication.Port)))
+		if err != nil {
+			loopbackErr = E.Cause(err, "api: listen on the loopback port ", publication.Port)
+		} else {
+			state.loopback, state.loopbackPort = listener, publication.Port
+			if authenticates {
+				state.loopbackCredential = s.NewCredential(publication.LocalNetworkToken)
+			}
+			s.options.Logger.Info("api: the API is open on ", listener.Addr(), " for this device only")
+			go s.servePublished(listener, "", state.loopbackCredential, NetworkLoopback)
+		}
+	}
+
+	if cloudflareErr == nil && tailscaleErr == nil && localErr == nil && loopbackErr == nil {
 		return nil
 	}
 	return &PublishError{Local: localErr, Loopback: loopbackErr, Cloudflare: cloudflareErr, Tailscale: tailscaleErr}
