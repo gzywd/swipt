@@ -157,6 +157,7 @@ func (s *Server) Publish(publication *Publication) error {
 	defer state.access.Unlock()
 	if publication.Empty() {
 		closeListener(state.local)
+		closeListener(state.loopback)
 		closeListener(state.tunnel)
 		closeListener(state.tailnet)
 		state.local, state.localPort, state.localCredential = nil, 0, nil
