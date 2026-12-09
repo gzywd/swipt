@@ -84,26 +84,29 @@ func isHomeRouter() bool {
 
 const (
 	NetworkLocal      = "the local network"
+	NetworkLoopback   = "this device"
 	NetworkCloudflare = "Cloudflare"
 	NetworkTailscale  = "Tailscale"
 )
 
 type PublishError struct {
 	Local      error
+	Loopback   error
 	Cloudflare error
 	Tailscale  error
 }
 
 func (e *PublishError) Error() string {
-	return E.Errors(e.Cloudflare, e.Tailscale, e.Local).Error()
+	return E.Errors(e.Cloudflare, e.Tailscale, e.Loopback, e.Local).Error()
 }
 
 func (e *PublishError) Unwrap() []error {
-	return []error{e.Cloudflare, e.Tailscale, e.Local}
+	return []error{e.Cloudflare, e.Tailscale, e.Loopback, e.Local}
 }
 
 type Publication struct {
 	LocalNetwork      bool
+	Loopback          bool
 	Port              int
 	LocalNetworkToken string
 	Cloudflare        *cloudflare.Tunnel
@@ -114,7 +117,7 @@ type Publication struct {
 }
 
 func (p *Publication) Empty() bool {
-	return p == nil || !p.LocalNetwork && p.Cloudflare == nil && p.Tailscale == nil
+	return p == nil || !p.LocalNetwork && !p.Loopback && p.Cloudflare == nil && p.Tailscale == nil
 }
 
 type published struct {
@@ -241,7 +244,7 @@ func (s *Server) Publish(publication *Publication) error {
 	if cloudflareErr == nil && tailscaleErr == nil && localErr == nil {
 		return nil
 	}
-	return &PublishError{Local: localErr, Cloudflare: cloudflareErr, Tailscale: tailscaleErr}
+	return &PublishError{Local: localErr, Loopback: loopbackErr, Cloudflare: cloudflareErr, Tailscale: tailscaleErr}
 }
 
 func closeListener(listener net.Listener) {

@@ -68,6 +68,13 @@ private struct LocalNetworkView: View {
                 Section {
                     Toggle("Enabled", isOn: $settings.isLocalNetworkEnabled)
                 }
+                Section {
+                    Toggle(isOn: $settings.isLoopbackEnabled) {
+                        Text(verbatim: "Loopback (this device only)")
+                    }
+                } footer: {
+                    Text(verbatim: "http://127.0.0.1:\(settings.localPort)/run")
+                }
                 Section("Configuration") {
                     ValueRow(title: "Port", value: String(settings.localPort), keyboard: .numberPad) { text in
                         if let port = Int(text), DeveloperSettings.portRange.contains(port) {

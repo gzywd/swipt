@@ -426,9 +426,10 @@ final class Platform {
         guard device.isAvailable else { return nil }
         let cloudflare = developer.isCloudflareEnabled ? cloudflareTunnel : nil
         let tailscale = isTailscaleRunning ? self.tailscale : nil
-        guard developer.isLocalNetworkEnabled || cloudflare != nil || tailscale != nil else { return nil }
+        guard developer.isLocalNetworkEnabled || developer.isLoopbackEnabled || cloudflare != nil || tailscale != nil else { return nil }
         let options = LibSwiptAPIOptions()
         options.localNetwork = developer.isLocalNetworkEnabled
+        options.loopback = developer.isLoopbackEnabled
         options.port = Int32(developer.localPort)
         options.localNetworkToken = developer.localAuthenticates ? developer.localToken : ""
         options.cloudflare = cloudflare

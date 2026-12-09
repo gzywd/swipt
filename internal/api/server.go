@@ -31,6 +31,7 @@ import (
 
 const (
 	MCPPath = "/mcp"
+	RunPath = "/run"
 
 	chunkSize         = 256 << 10
 	keepaliveInterval = 30 * time.Second
@@ -91,6 +92,8 @@ type Server struct {
 	access   sync.Mutex
 	session  *automation.REPL
 	sessions map[*mcp.ServerSession]*automation.REPL
+	runRepl  *automation.REPL
+	runLock  sync.Mutex
 	requests map[uint64]request
 	sequence uint64
 	draining chan struct{}
@@ -141,6 +144,10 @@ func New(options Options) *Server {
 
 func (s *Server) handler(prefix string, credential *Credential) http.Handler {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == RunPath {
+			s.serveRun(w, r, credential)
+			return
+		}
 		if r.URL.Path == MCPPath {
 			s.serveMCP(w, r, credential)
 			return
@@ -358,6 +365,13 @@ func (s *Server) Close() error {
 	var err error
 	for _, server := range servers {
 		err = E.Errors(err, server.Close())
+	}
+	s.access.Lock()
+	runRepl := s.runRepl
+	s.runRepl = nil
+	s.access.Unlock()
+	if runRepl != nil {
+		runRepl.Close()
 	}
 	s.grpc.Stop()
 	s.cancel()

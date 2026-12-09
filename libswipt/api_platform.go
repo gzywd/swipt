@@ -13,6 +13,7 @@ const apiCloseGrace = time.Second
 
 type APIOptions struct {
 	LocalNetwork      bool
+	Loopback          bool
 	Port              int32
 	LocalNetworkToken string
 	Cloudflare        *CloudflareTunnel
@@ -25,7 +26,7 @@ type APIOptions struct {
 func (p *Platform) SetAPI(options *APIOptions) error {
 	p.apiAccess.Lock()
 	defer p.apiAccess.Unlock()
-	if options == nil || !options.LocalNetwork && options.Cloudflare == nil && options.Tailscale == nil {
+	if options == nil || !options.LocalNetwork && !options.Loopback && options.Cloudflare == nil && options.Tailscale == nil {
 		server := p.api
 		p.api = nil
 		if server != nil {
@@ -43,7 +44,7 @@ func (p *Platform) SetAPI(options *APIOptions) error {
 		})
 	}
 	publication := &api.Publication{
-		LocalNetwork: options.LocalNetwork, Port: int(options.Port), LocalNetworkToken: options.LocalNetworkToken,
+		LocalNetwork: options.LocalNetwork, Loopback: options.Loopback, Port: int(options.Port), LocalNetworkToken: options.LocalNetworkToken,
 		CloudflarePath: options.CloudflarePath, CloudflareToken: options.CloudflareToken, TailscaleToken: options.TailscaleToken,
 	}
 	if options.Cloudflare != nil {

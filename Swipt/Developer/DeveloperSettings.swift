@@ -10,6 +10,7 @@ final class DeveloperSettings {
 
     private enum Key {
         static let localNetworkEnabled = "developerLocalNetworkEnabled"
+        static let loopbackEnabled = "developerLoopbackEnabled"
         static let localPort = "developerLocalPort"
         static let localAuthenticates = "developerLocalAuthenticates"
         static let localToken = "developerLocalToken"
@@ -31,6 +32,10 @@ final class DeveloperSettings {
 
     var isLocalNetworkEnabled: Bool {
         didSet { store.set(isLocalNetworkEnabled, for: Key.localNetworkEnabled) }
+    }
+
+    var isLoopbackEnabled: Bool {
+        didSet { store.set(isLoopbackEnabled, for: Key.loopbackEnabled) }
     }
 
     var localPort: Int {
@@ -112,6 +117,8 @@ final class DeveloperSettings {
         tailscaleToken = storedTailscaleToken ?? Self.randomHex(32)
         let publishesLocalNetwork = ProcessInfo.processInfo.arguments.contains("--publish-local-network")
         isLocalNetworkEnabled = publishesLocalNetwork || store.value(Bool.self, for: Key.localNetworkEnabled) ?? false
+        let publishesLoopback = ProcessInfo.processInfo.arguments.contains("--publish-loopback")
+        isLoopbackEnabled = publishesLoopback || store.value(Bool.self, for: Key.loopbackEnabled) ?? false
         let storedPort = store.value(Int.self, for: Key.localPort)
         localPort = storedPort ?? Int.random(in: 10000...49151)
         localAuthenticates = store.value(Bool.self, for: Key.localAuthenticates) ?? false
@@ -149,7 +156,7 @@ final class DeveloperSettings {
     }
 
     var isPublishing: Bool {
-        isLocalNetworkEnabled || isCloudflareEnabled || isTailscaleEnabled
+        isLocalNetworkEnabled || isLoopbackEnabled || isCloudflareEnabled || isTailscaleEnabled
     }
 
     var isCloudflareComplete: Bool {
